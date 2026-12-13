@@ -20,6 +20,8 @@ TICKET_LOG_CHANNEL_ID = 1579723429215473694
 NORMAL_SERVICE_ROLE_ID = 1579678551798710413
 PILOT_SERVICE_ROLE_ID = 1579686860152905859
 SUPPORT_TEAM_ROLE_ID = 1576421324690296912
+STAFF_REVIEWER_ROLE_ID = 1466227468103975094   # Reviewers who get the DM application
+ACCEPTED_STAFF_ROLE_ID = 1576421113347579944   # Role granted when accepted
 
 TICKET_CATEGORY_NAME = "TICKETS SERVICE"
 
@@ -82,6 +84,13 @@ async def init_db():
             )
         """)
         await db.execute("INSERT OR IGNORE INTO counters (name, val) VALUES ('ticket', 0)")
+                await db.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                val TEXT
+            )
+        """)
+        
         await db.commit()
 
 async def get_next_ticket_number() -> int:
@@ -325,6 +334,330 @@ class ServicePanelView(discord.ui.View):
 
 
 # ==========================================
+# VOUCH A SERVICER SYSTEM
+# ==========================================
+class VouchModal(discord.ui.Modal):
+    def __init__(self, target_user: discord.Member | discord.User):
+        super().__init__(title=f"Vouch for {target_user.display_name[:32]}")
+        self.target_user = target_user
+
+        self.stars = discord.ui.TextInput(
+            label="Rating (1 to 5 Stars)",
+            placeholder="Type a number from 1 to 5 (e.g., 5)",
+            required=True,
+            max_length=1
+        )
+        self.review = discord.ui.TextInput(
+            label="What did they do for you?",
+            style=discord.TextStyle.paragraph,
+            placeholder="Describe the carry, raid, piloting, speed, and service quality...",
+            required=True,
+            max_length=500
+        )
+
+        self.add_item(self.stars)
+        self.add_item(self.review)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+
+        if self.target_user.id == interaction.user.id:
+            return await interaction.followup.send("🕸️ You can't vouch for yourself!", ephemeral=True)
+
+        raw_stars = self.stars.value.strip()
+        if raw_stars not in {"1", "2", "3", "4", "5"}:
+            return await interaction.followup.send("❌ Please enter a valid star rating between `1` and `5`.", ephemeral=True)
+
+        star_count = int(raw_stars)
+        star_display = "⭐" * star_count
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute("SELECT val FROM settings WHERE key = 'vouch_channel'") as cursor:
+                row = await cursor.fetchone()
+
+        if not row:
+            return await interaction.followup.send("⚠️ Vouch log channel is not set yet! Ask an admin to run `/registervouch`.", ephemeral=True)
+
+        vouch_channel = interaction.guild.get_channel(int(row[0]))
+        if not vouch_channel:
+            return await interaction.followup.send("⚠️ The registered vouch channel no longer exists. Run `/registervouch` again.", ephemeral=True)
+
+        embed = discord.Embed(
+            title="🌟 New Service Vouch Recorded",
+            description=f"**Servicer Vouched:** {self.target_user.mention} (`{self.target_user.id}`)\n**Rating:** {star_display} (`{star_count}/5`)",
+            color=COLOR_GOLD,
+            timestamp=datetime.datetime.now(datetime.timezone.utc)
+        )
+        embed.set_author(
+            name=f"Vouched by {interaction.user.name}",
+            icon_url=interaction.user.display_avatar.url
+        )
+        embed.set_thumbnail(url=self.target_user.display_avatar.url)
+        embed.add_field(name="💬 Service Review", value=f"```{self.review.value}```", inline=False)
+        embed.set_footer(text="Siren Services • Verified Client Vouch")
+
+        await vouch_channel.send(embed=embed)
+        await interaction.followup.send(f"✅ Your {star_count}-star vouch for {self.target_user.mention} has been posted in {vouch_channel.mention}!", ephemeral=True)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        msg = f"⚠️ **Vouch Error:** `{type(error).__name__}: {error}`"
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+
+
+class ServicerSelectView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=120)
+
+    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Select the servicer you want to vouch...", min_values=1, max_values=1)
+    async def select_servicer(self, interaction: discord.Interaction, select: discord.ui.UserSelect):
+        target = select.values[0]
+        if target.bot:
+            return await interaction.response.send_message("🤖 You can't vouch for a bot!", ephemeral=True)
+        await interaction.response.send_modal(VouchModal(target_user=target))
+
+
+class VouchPanelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Vouch a Servicer", style=discord.ButtonStyle.success, emoji="⭐", custom_id="siren_vouch_btn")
+    async def open_vouch(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message(
+            "🕸️ Select the servicer who helped you below:",
+            view=ServicerSelectView(),
+            ephemeral=True
+        )
+
+
+@bot.tree.command(name="registervouch", description="Set the channel where client vouches will be uploaded")
+@app_commands.checks.has_permissions(administrator=True)
+async def registervouch(interaction: discord.Interaction, channel: discord.TextChannel):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("INSERT OR REPLACE INTO settings (key, val) VALUES ('vouch_channel', ?)", (str(channel.id),))
+        await db.commit()
+    await interaction.response.send_message(f"✅ Vouch logs will now be posted in {channel.mention}!", ephemeral=True)
+
+
+@bot.tree.command(name="setup_vouch_panel", description="Post the Vouch a Servicer panel")
+@app_commands.checks.has_permissions(administrator=True)
+async def setup_vouch_panel(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="⭐ SIREN SERVICES • CLIENT VOUCHES",
+        description=(
+            "Happy with your carry, raid, or piloting service?\n"
+            "Click **Vouch a Servicer** below, select your specialist, and leave a star rating & review!"
+        ),
+        color=COLOR_GOLD
+    )
+    embed.set_footer(text="Siren Operator • Reputation & Trust")
+    await interaction.channel.send(embed=embed, view=VouchPanelView())
+    await interaction.response.send_message("✅ Vouch Panel deployed!", ephemeral=True)
+
+
+# ==========================================
+# DM STAFF APPLICATION SYSTEM
+# ==========================================
+STAFF_QUESTIONS = [
+    "1️⃣ **What is your Roblox Username and current age?**",
+    "2️⃣ **Which role are you applying for?** (Normal Service Helper / Account Pilot / Moderator)",
+    "3️⃣ **How many hours per day can you stay active on Siren Services?**",
+    "4️⃣ **Do you have past staff, carry, or piloting experience? Share details/vouches.**",
+    "5️⃣ **Why should Siren Services choose you over other applicants?**"
+]
+
+
+class DenyReasonModal(discord.ui.Modal, title="Deny Staff Application"):
+    def __init__(self, guild_id: int, applicant_id: int, source_message: discord.Message):
+        super().__init__()
+        self.guild_id = guild_id
+        self.applicant_id = applicant_id
+        self.source_message = source_message
+
+        self.reason = discord.ui.TextInput(
+            label="Reason for Denial",
+            style=discord.TextStyle.paragraph,
+            placeholder="Explain why the application was denied...",
+            required=True,
+            max_length=400
+        )
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        guild = bot.get_guild(self.guild_id)
+        applicant = guild.get_member(self.applicant_id) if guild else await bot.fetch_user(self.applicant_id)
+
+        if applicant:
+            try:
+                deny_embed = discord.Embed(
+                    title="❌ Siren Services • Staff Application Update",
+                    description=f"Sorry, your staff application for **{guild.name if guild else 'Siren Services'}** was denied.\n\n**Reason:**\n```{self.reason.value}```",
+                    color=COLOR_PRIMARY
+                )
+                await applicant.send(embed=deny_embed)
+            except discord.Forbidden:
+                pass
+
+        for item in self.source_message.components:
+            pass
+        disabled_view = StaffReviewView(self.guild_id, self.applicant_id)
+        for child in disabled_view.children:
+            child.disabled = True
+        await self.source_message.edit(content=f"❌ **Denied by {interaction.user}** | Reason: `{self.reason.value}`", view=disabled_view)
+        await interaction.followup.send("✅ Denial sent to the applicant.", ephemeral=True)
+
+
+class StaffReviewView(discord.ui.View):
+    def __init__(self, guild_id: int = 0, applicant_id: int = 0):
+        super().__init__(timeout=None)
+        self.guild_id = guild_id
+        self.applicant_id = applicant_id
+
+    def _extract_ids(self, interaction: discord.Interaction):
+        if self.guild_id and self.applicant_id:
+            return self.guild_id, self.applicant_id
+        footer = interaction.message.embeds[0].footer.text if interaction.message.embeds else ""
+        parts = dict(item.split(":") for item in footer.split("|") if ":" in item)
+        return int(parts.get("guild", 0)), int(parts.get("user", 0))
+
+    @discord.ui.button(label="Accept Apply", style=discord.ButtonStyle.success, emoji="✅", custom_id="siren_staff_accept")
+    async def accept_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        guild_id, applicant_id = self._extract_ids(interaction)
+        guild = bot.get_guild(guild_id)
+        if not guild:
+            return await interaction.followup.send("⚠️ Could not locate the server.", ephemeral=True)
+
+        member = guild.get_member(applicant_id)
+        staff_role = guild.get_role(ACCEPTED_STAFF_ROLE_ID)
+        if not member or not staff_role:
+            return await interaction.followup.send("⚠️ Member left the server or role ID `1576421113347579944` was not found.", ephemeral=True)
+
+        try:
+            await member.add_roles(staff_role, reason=f"Staff application accepted by {interaction.user}")
+        except discord.Forbidden:
+            return await interaction.followup.send("❌ Bot lacks permission or role hierarchy to assign role `1576421113347579944`.", ephemeral=True)
+
+        try:
+            accept_embed = discord.Embed(
+                title="🎉 Siren Services • Application Accepted!",
+                description=f"Congratulations {member.mention}! Your staff application for **{guild.name}** has been **accepted** by {interaction.user.mention}.\nYou have been granted the **{staff_role.name}** role!",
+                color=COLOR_SUCCESS
+            )
+            await member.send(embed=accept_embed)
+        except discord.Forbidden:
+            pass
+
+        for child in self.children:
+            child.disabled = True
+        await interaction.message.edit(content=f"✅ **Accepted by {interaction.user}**", view=self)
+        await interaction.followup.send(f"✅ {member.mention} has been given **{staff_role.name}** and notified in DMs!", ephemeral=True)
+
+    @discord.ui.button(label="Deny Apply", style=discord.ButtonStyle.danger, emoji="❌", custom_id="siren_staff_deny")
+    async def deny_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild_id, applicant_id = self._extract_ids(interaction)
+        await interaction.response.send_modal(DenyReasonModal(guild_id, applicant_id, interaction.message))
+
+
+class StaffApplyPanelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Apply for Staff", style=discord.ButtonStyle.primary, emoji="🕸️", custom_id="siren_dm_staff_apply")
+    async def apply_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        user = interaction.user
+
+        try:
+            dm = await user.create_dm()
+            intro = discord.Embed(
+                title="🕷️ Siren Services • Staff Application",
+                description=(
+                    "Answer the following **5 questions** one by one in this DM.\n"
+                    "Type `cancel` anytime to stop. You have 5 minutes per question."
+                ),
+                color=COLOR_PRIMARY
+            )
+            await dm.send(embed=intro)
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ I couldn't DM you! Enable **Direct Messages** in your Privacy Settings for this server and click again.",
+                ephemeral=True
+            )
+
+        await interaction.response.send_message("📩 Check your DMs! I have started your staff application.", ephemeral=True)
+
+        answers = []
+        def check(m: discord.Message):
+            return m.author.id == user.id and isinstance(m.channel, discord.DMChannel)
+
+        for question in STAFF_QUESTIONS:
+            await dm.send(question)
+            try:
+                reply = await bot.wait_for("message", check=check, timeout=300.0)
+            except TimeoutError:
+                return await dm.send("⌛ Application timed out due to inactivity. Click **Apply for Staff** in the server to try again.")
+
+            if reply.content.strip().lower() == "cancel":
+                return await dm.send("🚫 Staff application cancelled.")
+            answers.append(reply.content.strip())
+
+        await dm.send("✅ **Application submitted!** Our leadership team will review your answers and DM you with the result.")
+
+        review_embed = discord.Embed(
+            title="📋 New Staff Application",
+            description=f"**Applicant:** {user.mention} (`{user.name}` | `{user.id}`)\n**Server:** {guild.name}",
+            color=COLOR_GOLD,
+            timestamp=datetime.datetime.now(datetime.timezone.utc)
+        )
+        review_embed.set_thumbnail(url=user.display_avatar.url)
+        for idx, ans in enumerate(answers, start=1):
+            review_embed.add_field(name=f"Question {idx}", value=f"```{ans[:950]}```", inline=False)
+        review_embed.set_footer(text=f"guild:{guild.id}|user:{user.id}")
+
+        reviewer_role = guild.get_role(STAFF_REVIEWER_ROLE_ID)
+        sent_count = 0
+        if reviewer_role:
+            for reviewer in reviewer_role.members:
+                if reviewer.bot:
+                    continue
+                try:
+                    await reviewer.send(embed=review_embed, view=StaffReviewView(guild.id, user.id))
+                    sent_count += 1
+                except discord.Forbidden:
+                    continue
+
+        if sent_count == 0:
+            fallback = guild.get_channel(TICKET_LOG_CHANNEL_ID)
+            if fallback:
+                await fallback.send(
+                    content=f"<@&{STAFF_REVIEWER_ROLE_ID}> (Reviewers had DMs closed, posted here instead)",
+                    embed=review_embed,
+                    view=StaffReviewView(guild.id, user.id)
+                )
+
+
+@bot.tree.command(name="setup_staff_panel", description="Post the DM Staff Application Panel")
+@app_commands.checks.has_permissions(administrator=True)
+async def setup_staff_panel(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="🕸️ SIREN SERVICES • STAFF RECRUITMENT",
+        description=(
+            "Want to join the **Siren Services** team?\n"
+            "Click **Apply for Staff** below — the bot will DM you 5 questions to complete your application!"
+        ),
+        color=COLOR_PRIMARY
+    )
+    embed.set_footer(text="Make sure your DMs are open before clicking Apply!")
+    await interaction.channel.send(embed=embed, view=StaffApplyPanelView())
+    await interaction.response.send_message("✅ Staff Application Panel deployed!", ephemeral=True)
+    
+
+
+# ==========================================
 # SUPPORT PANEL (GENERAL HELP)
 # ==========================================
 class SupportPanelView(discord.ui.View):
@@ -385,6 +718,10 @@ class SirenOperator(commands.Bot):
         self.add_view(ServicePanelView())
         self.add_view(SupportPanelView())
         self.add_view(TicketControlView())
+        self.add_view(VouchPanelView())
+        self.add_view(StaffApplyPanelView())
+        self.add_view(StaffReviewView())
+        
         await self.tree.sync()
 
 bot = SirenOperator()
@@ -914,6 +1251,12 @@ async def help_cmd(interaction: discord.Interaction):
         value="`/say` • `/siren_sense` • `/poll` • `/userinfo` • `/serverinfo` • `/avatar` • `/ping` • `/help`",
         inline=False
     )
+        embed.add_field(
+        name="🎫 Tickets, Vouches & Staff",
+        value="`/setup_service_panel` • `/setup_support_panel` • `/setup_vouch_panel` • `/registervouch` • `/setup_staff_panel` • `/rename` • `/close`",
+        inline=False
+    )
+
     embed.set_footer(text="Siren Operator • Always watching")
     await interaction.response.send_message(embed=embed)
     
