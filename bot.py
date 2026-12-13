@@ -275,39 +275,103 @@ class TicketControlView(discord.ui.View):
         )
         await interaction.response.send_message(embed=embed)
 
-class ServiceDropdown(discord.ui.Select):
-    def __init__(self):
-        options = [
-            discord.SelectOption(
-                label="Normal Service",
-                description="Standard carries, raids, items, and in-game assistance",
-                emoji="⚡",
-                value="Normal Service"
-            ),
-            discord.SelectOption(
-                label="Account Piloting",
-                description="Trusted grinding, leveling, and progression on your account",
-                emoji="🕸️",
-                value="Account Piloting"
-            )
-        ]
-        super().__init__(
-            placeholder="Select the service you need...",
-            min_values=1,
-            max_values=1,
-            options=options,
-            custom_id="siren_service_select"
+class ServiceRequestModal(discord.ui.Modal):
+    def __init__(self, service_type: str):
+        super().__init__(title=f"Siren Services — {service_type}")
+        self.service_type = service_type
+
+        self.roblox_user = discord.ui.TextInput(
+            label="What is your Roblox Username?",
+            placeholder="e.g., SpiderHero99",
+            required=True,
+            max_length=50
+        )
+        self.service_needed = discord.ui.TextInput(
+            label="What exact service do you need?",
+            style=discord.TextStyle.paragraph,
+            placeholder="Describe the grind, raid, item, or piloting details...",
+            required=True,
+            max_length=500
+        )
+        self.payment_offer = discord.ui.TextInput(
+            label="What is your payment?",
+            placeholder="e.g., 500 Robux, Gamepass, Crypto, In-game items...",
+            required=True,
+            max_length=150
         )
 
-    async def callback(self, interaction: discord.Interaction):
-        selected = self.values[0]
-        await interaction.response.send_modal(ServiceRequestModal(service_type=selected))
+        self.add_item(self.roblox_user)
+        self.add_item(self.service_needed)
+        self.add_item(self.payment_offer)
 
+    async def on_submit(self, interaction: discord.Interaction):
+        print(f"[DEBUG] Modal submitted by {interaction.user} for {self.service_type}")
+        await interaction.response.defer(ephemeral=True)
 
-class ServicePanelView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-        self.add_item(ServiceDropdown())
+        guild = interaction.guild
+        category = discord.utils.get(guild.categories, name=TICKET_CATEGORY_NAME)
+        if not category:
+            category = await guild.create_category(TICKET_CATEGORY_NAME)
+
+        ticket_num = await get_next_ticket_number()
+        formatted_num = f"{ticket_num:04d}"
+        channel_name = f"ticket-no-{formatted_num}"
+
+        ping_role_id = PILOT_SERVICE_ROLE_ID if self.service_type == "Account Piloting" else NORMAL_SERVICE_ROLE_ID
+        ping_role = guild.get_role(ping_role_id)
+
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
+            guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True, manage_permissions=True)
+        }
+        if guild.owner:
+            overwrites[guild.owner] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+        if ping_role:
+            overwrites[ping_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+
+        ticket_channel = await guild.create_text_channel(
+            name=channel_name,
+            category=category,
+            overwrites=overwrites,
+            topic=f"Ticket #{formatted_num} | Client: {interaction.user} | Type: {self.service_type}"
+        )
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "INSERT INTO tickets (channel_id, ticket_num, creator_id, claimed_by, service_type, roblox_user, details, payment) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (ticket_channel.id, ticket_num, interaction.user.id, None, self.service_type, self.roblox_user.value, self.service_needed.value, self.payment_offer.value)
+            )
+            await db.commit()
+
+        embed = discord.Embed(
+            title=f"🕸️ Service Dispatch • Ticket #{formatted_num}",
+            description=f"Welcome {interaction.user.mention}! Your signal has been picked up by **Siren Services**.",
+            color=COLOR_PRIMARY,
+            timestamp=datetime.datetime.now(datetime.timezone.utc)
+        )
+        embed.add_field(name="⚡ Service Category", value=f"`{self.service_type}`", inline=True)
+        embed.add_field(name="🎮 Roblox Username", value=f"`{self.roblox_user.value}`", inline=True)
+        embed.add_field(name="💎 Payment Offered", value=f"`{self.payment_offer.value}`", inline=True)
+        embed.add_field(name="📋 Mission Details", value=f"```{self.service_needed.value}```", inline=False)
+        embed.set_footer(text="A specialist will claim this mission shortly. Use /rename or /close anytime.")
+
+        role_mention = f"<@&{ping_role_id}>" if ping_role else "Staff"
+        await ticket_channel.send(
+            content=f"{interaction.user.mention} | {role_mention}",
+            embed=embed,
+            view=TicketControlView()
+        )
+        await interaction.followup.send(f"✅ Ticket created: {ticket_channel.mention}", ephemeral=True)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        print(f"[MODAL ERROR] {type(error).__name__}: {error}")
+        msg = f"⚠️ **Modal Error:** `{type(error).__name__}: {error}`"
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+            
 
 
 # ==========================================
