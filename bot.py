@@ -749,6 +749,27 @@ async def close_cmd(ctx: commands.Context, *, reason: str | None = None):
     await ctx.channel.delete(reason=f"Closed by {ctx.author}: {reason}")
 
 
+@bot.command(name="pro")
+async def pro(ctx, member: discord.Member, role_id: int):
+    role = ctx.guild.get_role(role_id)
+
+    if role is None:
+        return await ctx.send("❌ Invalid role ID.")
+
+    if role >= ctx.guild.me.top_role or role.managed:
+        return await ctx.send("❌ My highest role must be above that role.")
+
+    try:
+        await member.add_roles(role, reason=f"Used by {ctx.author}")
+        await ctx.send(f"✅ {role.mention} given to {member.mention}!")
+
+    except discord.Forbidden:
+        await ctx.send("❌ I don't have permission to give this role.")
+
+    except discord.HTTPException:
+        await ctx.send("❌ Failed to give role.")
+
+
 @bot.event
 async def on_ready():
     bot.add_view(ClaimControlView(PROVIDER_ROLE_ID))
