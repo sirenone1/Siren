@@ -127,6 +127,8 @@ def parse_duration(duration_str: str) -> datetime.timedelta | None:
 # ==========================================
 # TICKET SYSTEM: MODALS & PERSISTENT VIEWS
 # ==========================================
+
+
 class ServiceRequestModal(discord.ui.Modal):
     def __init__(self, service_type: str):
         super().__init__(title=f"Siren Services — {service_type}")
@@ -157,6 +159,7 @@ class ServiceRequestModal(discord.ui.Modal):
         self.add_item(self.payment_offer)
 
     async def on_submit(self, interaction: discord.Interaction):
+        print(f"[SUBMIT CLICKED] user={interaction.user.id} service={self.service_type}")
         await interaction.response.defer(ephemeral=True)
         guild = interaction.guild
 
@@ -207,7 +210,7 @@ class ServiceRequestModal(discord.ui.Modal):
         embed.add_field(name="📋 Mission Details", value=f"```{self.service_needed.value}```", inline=False)
         embed.set_footer(text="A specialist will claim this mission shortly. Use /rename or /close anytime.")
 
-        role_mention = f"<@&{ping_role_id}>"
+        role_mention = f"<@&{ping_role_id}>" if ping_role else "@here"
         await ticket_channel.send(
             content=f"{interaction.user.mention} | {role_mention}",
             embed=embed,
@@ -219,6 +222,17 @@ class ServiceRequestModal(discord.ui.Modal):
             ephemeral=True
         )
 
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        print(f"[SUBMIT ERROR] {type(error).__name__}: {error}")
+        msg = f"⚠️ **Submit Failed:** `{type(error).__name__}: {error}`"
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+        
+
+
+    
 
 class TicketControlView(discord.ui.View):
     def __init__(self):
