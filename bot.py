@@ -1251,8 +1251,8 @@ async def help_cmd(interaction: discord.Interaction):
         name="⚡ Utility & Fun",
         value="`/say` • `/siren_sense` • `/poll` • `/userinfo` • `/serverinfo` • `/avatar` • `/ping` • `/help`",
         inline=False
-    )
-        embed.add_field(
+    )   
+    embed.add_field(
         name="🎫 Tickets, Vouches & Staff",
         value="`/setup_service_panel` • `/setup_support_panel` • `/setup_vouch_panel` • `/registervouch` • `/setup_staff_panel` • `/rename` • `/close`",
         inline=False
