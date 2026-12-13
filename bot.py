@@ -84,7 +84,8 @@ async def init_db():
             )
         """)
         await db.execute("INSERT OR IGNORE INTO counters (name, val) VALUES ('ticket', 0)")
-                await db.execute("""
+        
+        await db.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 val TEXT
